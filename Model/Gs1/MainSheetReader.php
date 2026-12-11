@@ -22,7 +22,7 @@ class MainSheetReader
      */
     public function readMainSheet(string $filePath): array
     {
-        if (!is_file($filePath) \vert{}\vert{} !is_readable($filePath)) {
+        if (!is_file($filePath) || !is_readable($filePath)) {
             throw new LocalizedException(__('GS1 file is not readable: %1', $filePath));
         }
 
@@ -136,13 +136,13 @@ class MainSheetReader
     {
         $wbXml =$zip->getFromName('xl/workbook.xml');
         $relsXml =$zip->getFromName('xl/_rels/workbook.xml.rels');
-        if ($wbXml === false \vert{}\vert{}$relsXml === false) {
+        if ($wbXml === false ||$relsXml === false) {
             return 'xl/worksheets/sheet1.xml';
         }
 
         $wb = simplexml_load_string($wbXml);
         $rels = simplexml_load_string($relsXml);
-        if ($wb === false \vert{}\vert{}$rels === false) {
+        if ($wb === false ||$rels === false) {
             return 'xl/worksheets/sheet1.xml';
         }
 
