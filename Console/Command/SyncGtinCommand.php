@@ -9,12 +9,15 @@ use Magento\Framework\App\Area;
 use Magento\Framework\App\State;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
+use RuntimeException;
+use SimpleXMLElement;
 use SplFileObject;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
+use ZipArchive;
 
 class SyncGtinCommand extends Command
 {
@@ -33,12 +36,12 @@ class SyncGtinCommand extends Command
     protected function configure(): void
     {
         $this->setName('eckohaus:gtin:sync')
-            ->setDescription('Validate and sync product GTINs from a CSV export (e.g. Google Sheet Plain Text export)')
+            ->setDescription('Validate and sync product GTINs from GS1 XLSX exports (compatible with CSV and Google Sheets exports)')
             ->addOption(
                 self::OPTION_FILE,
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Path to CSV file with sku,gtin columns'
+                'Path to .xlsx (primary GS1 export) or .csv file with sku and gtin columns'
             )
             ->addOption(
                 self::OPTION_DRY_RUN,
@@ -66,14 +69,19 @@ class SyncGtinCommand extends Command
             }
         }
 
-        $file = new SplFileObject($filePath, 'r');
-        $file->setFlags(SplFileObject::READ_CSV | SplFileObject::SKIP_EMPTY | SplFileObject::DROP_NEW_LINE);
+        try {
+            $ext = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
+            $rows = ($ext === 'xlsx') ? $this->readXlsxRows($filePath) : $this->readCsvRows($filePath);
+        } catch (Throwable $e) {
+            $output->writeln(sprintf('<error>[FILE ERROR]</error> %s', $e->getMessage()));
+            return Command::FAILURE;
+        }
 
         $lineNum = 0;
         $updated = 0;
         $errors = 0;
 
-        foreach ($file as $row) {
+        foreach ($rows as $row) {
             $lineNum++;
             if (!is_array($row) || count($row) < 2) {
                 continue;
@@ -120,5 +128,114 @@ class SyncGtinCommand extends Command
 
         $output->writeln(sprintf('Done. Processed/Updated: %d | Errors: %d | Dry-Run: %s', $updated, $errors, $dryRun ? 'yes' : 'no'));
         return $errors > 0 ? Command::FAILURE : Command::SUCCESS;
+    }
+
+    /**
+     * @return array<int, array<int, string>>
+     */
+    private function readCsvRows(string $filePath): array
+    {
+        $file = new SplFileObject($filePath, 'r');
+        $file->setFlags(SplFileObject::READ_CSV | SplFileObject::SKIP_EMPTY | SplFileObject::DROP_NEW_LINE);
+
+        $rows = [];
+        foreach ($file as $row) {
+            if (is_array($row)) {
+                $rows[] = array_map(static fn($val): string => (string) ($val ?? ''), $row);
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return array<int, array<int, string>>
+     */
+    private function readXlsxRows(string $filePath): array
+    {
+        if (!class_exists(ZipArchive::class)) {
+            throw new RuntimeException('PHP ZipArchive extension is required to read .xlsx files.');
+        }
+
+        $zip = new ZipArchive();
+        if ($zip->open($filePath) !== true) {
+            throw new RuntimeException(sprintf('Unable to open XLSX archive: %s', $filePath));
+        }
+
+        $sharedStrings = [];
+        $sharedStringsXml = $zip->getFromName('xl/sharedStrings.xml');
+        if ($sharedStringsXml !== false) {
+            $ss = new SimpleXMLElement($sharedStringsXml);
+            foreach ($ss->si as $si) {
+                if (isset($si->t)) {
+                    $sharedStrings[] = (string) $si->t;
+                } elseif (isset($si->r)) {
+                    $text = '';
+                    foreach ($si->r as $run) {
+                        $text .= (string) $run->t;
+                    }
+                    $sharedStrings[] = $text;
+                } else {
+                    $sharedStrings[] = '';
+                }
+            }
+        }
+
+        $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
+        $zip->close();
+
+        if ($sheetXml === false) {
+            throw new RuntimeException('Worksheet xl/worksheets/sheet1.xml not found inside XLSX file.');
+        }
+
+        $sheet = new SimpleXMLElement($sheetXml);
+        $rows = [];
+
+        if (!isset($sheet->sheetData->row)) {
+            return $rows;
+        }
+
+        foreach ($sheet->sheetData->row as $rowNode) {
+            $rowValues = [];
+            foreach ($rowNode->c as $cell) {
+                $ref = (string) $cell['r'];
+                $colLetters = preg_replace('/[^A-Z]/', '', strtoupper($ref)) ?? '';
+                $colIndex = $this->columnLettersToIndex($colLetters);
+                $type = (string) $cell['t'];
+
+                if ($type === 's') {
+                    $idx = (int) $cell->v;
+                    $value = $sharedStrings[$idx] ?? '';
+                } elseif ($type === 'inlineStr') {
+                    $value = (string) ($cell->is->t ?? '');
+                } else {
+                    $value = (string) ($cell->v ?? '');
+                }
+
+                $rowValues[$colIndex] = $value;
+            }
+
+            if ($rowValues !== []) {
+                ksort($rowValues);
+                $maxCol = max(array_keys($rowValues));
+                $normalizedRow = [];
+                for ($i = 0; $i <= $maxCol; $i++) {
+                    $normalizedRow[] = $rowValues[$i] ?? '';
+                }
+                $rows[] = $normalizedRow;
+            }
+        }
+
+        return $rows;
+    }
+
+    private function columnLettersToIndex(string $letters): int
+    {
+        $index = 0;
+        $length = strlen($letters);
+        for ($i = 0; $i < $length; $i++) {
+            $index = ($index * 26) + (ord($letters[$i]) - ord('A') + 1);
+        }
+        return max(0, $index - 1);
     }
 }
