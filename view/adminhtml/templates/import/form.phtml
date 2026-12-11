@@ -1,0 +1,51 @@
+<?php
+declare(strict_types=1);
+
+use Magento\Backend\Block\Template;
+use Magento\Backend\Model\Session;
+
+/** @var Template $block */
+$lastResult = null;
+try {
+    $om = \Magento\Framework\App\ObjectManager::getInstance();
+    /** @var Session $adminSession */
+    $adminSession = $om->get(Session::class);
+    $lastResult = $adminSession->getGtinSyncLastResult(true);
+} catch (\Throwable $e) {
+    $lastResult = null;
+}
+$uploadUrl = $block->getUrl('gtinsync/import/upload');
+?>
+<div class="eckohaus-gtinsync-import">
+  <form action="<?= $block->escapeUrl($uploadUrl) ?>" method="post" enctype="multipart/form-data">
+    <?= $block->getBlockHtml('formkey') ?>
+    <fieldset class="admin__fieldset">
+      <legend class="admin__legend"><span><?= $block->escapeHtml(__('GS1 GTIN-13 Spreadsheet Upload (.xlsx)')) ?></span></legend>
+      <div class="admin__field _required">
+        <label class="admin__field-label" for="gs1_xlsx_file"><span><?= $block->escapeHtml(__('GS1 Export File (.xlsx, Main sheet Row 6+)')) ?></span></label>
+        <div class="admin__field-control"><input id="gs1_xlsx_file" name="gs1_xlsx_file" type="file" accept=".xlsx" required="required"/></div>
+      </div>
+      <div class="admin__field">
+        <label class="admin__field-label" for="create_missing"><span><?= $block->escapeHtml(__('Create Missing Virtual Products')) ?></span></label>
+        <div class="admin__field-control"><input id="create_missing" name="create_missing" type="checkbox" value="1" checked="checked"/></div>
+      </div>
+      <div class="admin__field">
+        <label class="admin__field-label" for="overwrite"><span><?= $block->escapeHtml(__('Overwrite Existing Product Attributes')) ?></span></label>
+        <div class="admin__field-control"><input id="overwrite" name="overwrite" type="checkbox" value="1" checked="checked"/></div>
+      </div>
+      <div class="admin__field">
+        <label class="admin__field-label" for="dry_run"><span><?= $block->escapeHtml(__('Dry Run (Preview Only)')) ?></span></label>
+        <div class="admin__field-control"><input id="dry_run" name="dry_run" type="checkbox" value="1"/></div>
+      </div>
+      <div class="admin__field">
+        <div class="admin__field-control"><button type="submit" class="action-primary"><span><?= $block->escapeHtml(__('Run GS1 Import')) ?></span></button></div>
+      </div>
+    </fieldset>
+  </form>
+  <?php if (is_array($lastResult)): ?>
+    <div class="admin__field" style="margin-top: 24px;">
+      <h3><?= $block->escapeHtml(__('Import Log')) ?></h3>
+      <pre style="background:#f8f8f8;padding:12px;border:1px solid #ccc;max-height:400px;overflow:auto;"><?= $block->escapeHtml(implode("\n", $lastResult['logs'] ?? [])) ?></pre>
+    </div>
+  <?php endif; ?>
+</div>
